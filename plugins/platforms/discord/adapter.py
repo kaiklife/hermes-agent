@@ -5127,19 +5127,41 @@ class DiscordAdapter(DiscordAuthorizationMixin, DiscordMediaMixin, DiscordThread
         return {match.group(1) for match in re.finditer(r"<@!?(\d+)>", content)}
 
     def _self_is_explicitly_mentioned(self, message: Any) -> bool:
-        """True when the bot is in ``message.mentions`` or raw-mentioned in the content."""
+        """True when the bot is in ``message.mentions``, raw-mentioned, or pinged via a
+        role listed in ``mention_role_ids`` (e.g. @allbot)."""
         if not self._client or not self._client.user:
             return False
         if self._client.user in getattr(message, "mentions", []):
             return True
-        return str(self._client.user.id) in self._raw_mentioned_user_ids(message)
+        if str(self._client.user.id) in self._raw_mentioned_user_ids(message):
+            return True
+        role_ids = self._mention_role_ids()
+        if role_ids:
+            for role in getattr(message, "role_mentions", None) or []:
+                if str(getattr(role, "id", "")) in role_ids:
+                    return True
+        return False
+
+    def _mention_role_ids(self) -> set:
+        """Role IDs whose @ counts as pinging this bot (DISCORD_MENTION_ROLE_IDS)."""
+        raw = self._gate_raw("mention_role_ids", "DISCORD_MENTION_ROLE_IDS")
+        return {x.strip() for x in str(raw or "").split(",") if x.strip()}
 
     def _self_is_raw_mentioned(self, message: Any) -> bool:
         """True only for a literal ``<@bot>`` token: reply-pings add us to ``message.mentions``
-        without one, and the bot admission gate must tell those apart."""
+        without one, and the bot admission gate must tell those apart. A role ping
+        (``<@&id>``) for a role in ``mention_role_ids`` counts too, so another bot can
+        tag us by role without a literal user token."""
         if not self._client or not self._client.user:
             return False
-        return str(self._client.user.id) in self._raw_mentioned_user_ids(message)
+        if str(self._client.user.id) in self._raw_mentioned_user_ids(message):
+            return True
+        role_ids = self._mention_role_ids()
+        if not role_ids:
+            return False
+        content = getattr(message, "content", "") or ""
+        role_tokens = {m.group(1) for m in re.finditer(r"<@&(\d+)>", content)}
+        return bool(role_tokens & role_ids)
 
     def _discord_bots_require_inline_mention(self) -> bool:
         """Whether another bot must type an inline @mention to trigger us.

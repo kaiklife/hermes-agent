@@ -1785,6 +1785,12 @@ def merge_pending_message_event(pending_messages: dict[str, MessageEvent], sessi
                 existing.text = _append_text(existing.text, event.text)
             existing.absorb_reply_expected(event)
             return
+        logger.warning(
+            "Queued-follow-up overwrite for session %s: dropping queued event type=%s "
+            "(%d chars) in favour of new event type=%s (%d chars)",
+            session_key, getattr(existing, "message_type", None),
+            len(getattr(existing, "text", "") or ""), getattr(event, "message_type", None),
+            len(getattr(event, "text", "") or ""))
     pending_messages[session_key] = event
 
 
@@ -4136,6 +4142,8 @@ class BasePlatformAdapter(ABC):
         # Without a runner FIFO, do not merge a wake into an occupied human slot
         # (or collapse distinct wakes into one turn). Its caller can retry admission.
         if event.internal and session_key in self._pending_messages:
+            logger.warning("[%s] Dropping internal event for busy session %s "
+                           "(pending slot already occupied)", self.name, session_key)
             return
         # Photo bursts/albums: queue without interrupting; they run after the current task.
         if event.message_type == MessageType.PHOTO:
@@ -4149,8 +4157,8 @@ class BasePlatformAdapter(ABC):
                          session_key, self._busy_text_debounce_seconds)
             await self._queue_text_debounce(session_key, event)
         else:
-            logger.debug("[%s] New message while session %s is active — queuing follow-up "
-                         "(no interrupt, will cascade after current turn)", self.name, session_key)
+            logger.info("[%s] New message while session %s is active — queuing follow-up "
+                        "(no interrupt, will cascade after current turn)", self.name, session_key)
             merge_pending_message_event(self._pending_messages, session_key, event,
                                         merge_text=event.message_type == MessageType.TEXT)
             event._gateway_accepted = True

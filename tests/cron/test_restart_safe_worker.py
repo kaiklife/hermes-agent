@@ -1526,3 +1526,42 @@ def test_launch_external_worker_restart_safety_depends_on_where_work_runs(
     assert observed["details"][0]["worker_pid"] == 4321
     assert observed["marked"] == ([] if expect_restart_safe else [job["id"]])
     assert expect_work_log in caplog.text
+
+
+@pytest.mark.platforms("linux")
+def test_external_worker_handoff_carries_extra_prompt(tmp_path, monkeypatch):
+    """webhook cron_job routes render per-event context as ``extra_prompt``; the
+    external-worker handoff payload must carry it, or the worker runs blind
+    (2026-12-23 notion-video: extra_prompt came through as null)."""
+    from cron import scheduler
+    from gateway import systemd_scope
+
+    job = {"id": "job-1", "execution_id": "exec-1", "prompt": "work"}
+    monkeypatch.setattr(scheduler, "_get_hermes_home", lambda: tmp_path)
+    monkeypatch.setattr(scheduler, "load_config_readonly", dict)
+    monkeypatch.setattr(systemd_scope, "_is_supervised_gateway_process", lambda: True)
+    monkeypatch.setenv("INVOCATION_ID", "managed-service")
+    monkeypatch.setattr(systemd_scope, "_systemd_run_user_scope_available", lambda: False)
+    spawned, payloads, handoff, _get = _stub_external_worker_launch(scheduler, monkeypatch)
+
+    assert scheduler._launch_external_cron_worker(job, extra_prompt="event ctx") is True
+    assert payloads[0]["extra_prompt"] == "event ctx"
+
+
+def test_external_worker_forwards_payload_extra_prompt_to_run_one_job(tmp_path, monkeypatch):
+    from cron import scheduler
+
+    payload = tmp_path / "payload.json"
+    ack = tmp_path / "exec-1.ready"
+    payload.write_text(json.dumps({
+        "job": {"id": "job-1", "execution_id": "exec-1"},
+        "profile_home": str(tmp_path / "profile"),
+        "extra_prompt": "event ctx",
+    }), encoding="utf-8")
+    adopted = Mock(side_effect=lambda execution_id: {"id": execution_id, "status": "running"})
+    run = Mock(return_value=True)
+    monkeypatch.setattr("cron.executions.adopt_claimed_execution", adopted)
+    monkeypatch.setattr(scheduler, "run_one_job", run)
+
+    assert scheduler._run_external_worker_payload(payload, ack) is True
+    assert run.call_args.kwargs.get("extra_prompt") == "event ctx"
